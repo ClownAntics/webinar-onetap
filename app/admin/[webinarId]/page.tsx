@@ -8,7 +8,8 @@ import { appSupabase, fetchAllRows } from "@/lib/supabase";
 import { getWebinar, getRegistrantQuestions, getTrackingSources, type TrackingSource , fetchRegistrants } from "@/lib/zoom";
 import { cleanWebinarTitle } from "@/lib/format";
 import { topDesigns } from "@/lib/answers";
-import { computeOneWebinarMetrics } from "@/lib/reporting";
+import { computeOneWebinarMetrics, ATTRIBUTION_DAYS } from "@/lib/reporting";
+import { computeFunnel, type ChannelFunnel, type VisitRow } from "@/lib/funnel";
 import { STATUS_META, autoAdjust } from "@/lib/status";
 import { env } from "@/lib/env";
 import { BRAND_LABELS } from "@/lib/brands";
@@ -33,9 +34,10 @@ interface AttRow {
 
 interface Detail {
   config: WebinarConfig | null;
-  visits: number;
-  /** Landing-page visits per source tag (the app's own, bot-filtered). */
-  visitsBySource: Record<string, number>;
+  /** Landing-page loads (the app's own beacon, bot-filtered), one row each. */
+  visits: VisitRow[];
+  /** Everyone on Zoom's registrant list, lowercased — any registration route. */
+  zoomRegEmails: string[];
   topic: string;
   rawTopic: string | null;
   startTime: string | null;
@@ -54,8 +56,7 @@ async function loadDetail(webinarId: string): Promise<Detail> {
   let config: WebinarConfig | null = null;
   let regEvents: RegEvent[] = [];
   let attendance: AttRow[] = [];
-  let visits = 0;
-  const visitsBySource: Record<string, number> = {};
+  let visits: VisitRow[] = [];
   let dbError: string | undefined;
 
   try {
@@ -75,16 +76,11 @@ async function loadDetail(webinarId: string): Promise<Detail> {
     // Landing-page visits (denominator for conversion). Table arrives with
     // migration 0005 — degrade to 0 until then.
     try {
-      const rows = await fetchAllRows<{ source: string | null }>((from, to) =>
-        sb.from("webinar_visits").select("source").eq("webinar_id", webinarId).order("id").range(from, to)
+      visits = await fetchAllRows<VisitRow>((from, to) =>
+        sb.from("webinar_visits").select("source, email, ts").eq("webinar_id", webinarId).order("id").range(from, to)
       );
-      visits = rows.length;
-      for (const r of rows) {
-        const k = (r.source ?? "direct").toLowerCase();
-        visitsBySource[k] = (visitsBySource[k] ?? 0) + 1;
-      }
     } catch {
-      visits = 0;
+      visits = [];
     }
   } catch (err) {
     dbError = err instanceof Error ? err.message : String(err);
@@ -114,7 +110,7 @@ async function loadDetail(webinarId: string): Promise<Detail> {
   return {
     config,
     visits,
-    visitsBySource,
+    zoomRegEmails: zoomRegs.map((r) => (r.email ?? "").toLowerCase().trim()).filter(Boolean),
     topic: config?.display_title ?? config?.zoom_topic ?? zw?.topic ?? webinarId,
     rawTopic: zw?.topic ?? config?.zoom_topic ?? null,
     startTime: config?.start_time ?? zw?.start_time ?? null,
@@ -162,23 +158,17 @@ export default async function WebinarDetail({
   // Conversion per channel, from the app's own visit + registration logs.
   // Zoom's tracking block below only sees Zoom's tracked links; this is the
   // honest per-channel picture for one-tap traffic.
-  const regsBySource = new Map<string, Set<string>>();
-  for (const r of d.regEvents) {
-    if (r.status !== "success" || r.source === "backfill") continue;
-    const k = (r.source ?? "direct").toLowerCase();
-    if (!regsBySource.has(k)) regsBySource.set(k, new Set());
-    regsBySource.get(k)!.add(r.email.toLowerCase());
-  }
-  const channelKeys = new Set([...Object.keys(d.visitsBySource), ...regsBySource.keys()]);
-  const channels = [...channelKeys]
-    .map((k) => {
-      const v = d.visitsBySource[k] ?? 0;
-      const reg = regsBySource.get(k)?.size ?? 0;
-      return { name: k, visits: v, registrations: reg, rate: v > 0 ? Math.round((reg / v) * 100) : null };
-    })
+  // Counted in people, not page loads: return visits by people who had
+  // already registered are left out, and anyone registered by any route
+  // (Zoom's own page included) counts as registered. See lib/funnel.ts.
+  const funnel = computeFunnel(d.visits, d.regEvents, [
+    ...d.zoomRegEmails,
+    ...d.attendance.map((a) => a.email),
+  ], d.startTime);
+  const channels = funnel.channels
     // Hide typo'd src tags (a stray "uauzi" with one visit) — noise, not a channel.
     .filter((c) => c.registrations > 0 || c.visits >= 5)
-    .sort((a, b) => b.registrations - a.registrations);
+    .sort((x, y) => y.registrations - x.registrations);
 
   // The most-requested themes, distilled from the free-text answers.
   const topRequests = topDesigns(answers.map((a) => a.answer), 6);
@@ -187,9 +177,29 @@ export default async function WebinarDetail({
     d.regEvents.filter((r) => r.status === "success" && r.source !== "backfill").map((r) => r.email.toLowerCase())
   ).size;
 
+  const oneTapEmails = new Set(
+    d.regEvents.filter((r) => r.status === "success" && r.source !== "backfill").map((r) => r.email.toLowerCase().trim())
+  );
+
   const attended = d.attendance.filter((a) => a.attended).length;
   const hasAttendance = d.attendance.length > 0;
-  const showRate = registered > 0 ? Math.round((attended / registered) * 100) : 0;
+  // Registered, reconciled to ONE number. After the webinar the attendance
+  // table (one row per registrant, plus walk-ins) is what Trends reports, so
+  // use it. Before that, Zoom's registrant list — it already contains the
+  // one-tap registrants, so adding one-tap on top would double count. The old
+  // "Zoom-tracked + one-tap" sum is only a fallback when Zoom is unreachable.
+  const registeredTotal = hasAttendance
+    ? d.attendance.length
+    : d.zoomRegEmails.length > 0
+      ? new Set(d.zoomRegEmails).size
+      : registered + oneTapUnique;
+  // Show rate is attended ÷ everyone registered. (It used to divide by Zoom's
+  // tracked-link registrations only — 0 for an all-one-tap webinar, so 0%.)
+  const showRate = hasAttendance ? Math.round((attended / d.attendance.length) * 100) : 0;
+  // Why "Registered" and "One-tap" differ.
+  const attendanceEmails = new Set(d.attendance.map((a) => a.email.toLowerCase().trim()));
+  const notOneTap = hasAttendance ? [...attendanceEmails].filter((e) => !oneTapEmails.has(e)).length : 0;
+  const oneTapNotListed = hasAttendance ? [...oneTapEmails].filter((e) => !attendanceEmails.has(e)).length : 0;
 
   const endPassed = d.startTime ? Date.now() > new Date(d.startTime).getTime() : false;
   const storedStatus: WebinarStatus = d.config?.status ?? "NEEDS_SETUP";
@@ -208,6 +218,13 @@ export default async function WebinarDetail({
       metricsError = err instanceof Error ? err.message : String(err);
     }
   }
+
+  // The 7-day sales window is still open for a recent webinar — the buyer
+  // count will keep rising, so say so rather than let it read as final.
+  const windowOpen = d.startTime
+    ? Date.now() < new Date(d.startTime).getTime() + (ATTRIBUTION_DAYS + 1) * 24 * 60 * 60 * 1000
+    : false;
+  const pct1 = (n: number, of: number) => (of > 0 ? `${Math.round((n / of) * 1000) / 10}%` : "—");
 
   // Merge-tag link WITHOUT ?src= — the Setup panel appends the chosen channel
   // so it can't be left on a stale value.
@@ -267,16 +284,52 @@ export default async function WebinarDetail({
             <section style={card}>
               <div style={cardTitle}>Stats</div>
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                <StatTile label="Registered" value={registered + oneTapUnique} />
+                <StatTile label="Registered" value={registeredTotal} />
                 {oneTapUnique > 0 && <StatTile label="⚡ One-tap" value={oneTapUnique} />}
-                {d.visits > 0 && <StatTile label="Page visits" value={d.visits} />}
-                {d.visits > 0 && oneTapUnique > 0 && (
-                  <StatTile label="Conversion" value={`${Math.round((oneTapUnique / d.visits) * 100)}%`} tone="green" />
+                {funnel.knownVisitors > 0 && <StatTile label="Unique visitors" value={funnel.knownVisitors} />}
+                {funnel.conversion !== null && (
+                  <StatTile label="Conversion" value={`${funnel.conversion}%`} tone="green" />
+                )}
+                {funnel.anonymousVisits > 0 && <StatTile label="Anonymous visits" value={funnel.anonymousVisits} />}
+                {funnel.returningRegistrants > 0 && (
+                  <StatTile label="Returning registrants" value={funnel.returningRegistrants} />
                 )}
                 {zoomVisitors > 0 && <StatTile label="Zoom visitors" value={zoomVisitors} />}
                 {hasAttendance && <StatTile label="Attended" value={attended} tone="green" />}
                 {hasAttendance && <StatTile label="Show rate" value={`${showRate}%`} tone="green" />}
+                {metrics && metrics.totalAttended > 0 && (
+                  <StatTile
+                    label={windowOpen ? "Attendees who bought (so far)" : "Attendees who bought"}
+                    value={`${metrics.attendeesWhoBoughtWithinWindow} · ${pct1(metrics.attendeesWhoBoughtWithinWindow, metrics.totalAttended)}`}
+                    tone="green"
+                  />
+                )}
               </div>
+
+              {funnel.pageLoads > 0 && (
+                <div style={{ fontSize: 12, color: "#777", lineHeight: 1.5 }}>
+                  Conversion = unique visitors who registered ÷ unique visitors ({funnel.knownRegistered} of{" "}
+                  {funnel.knownVisitors}). Unique visitors are people we can identify, counted once.{" "}
+                  {funnel.knownNotRegistered.length > 0 && (
+                    <>
+                      <b>{funnel.knownNotRegistered.length}</b> clicked but didn&apos;t register.{" "}
+                    </>
+                  )}
+                  Left out of the rate: {funnel.returnVisits.toLocaleString()} return visits by people already
+                  registered, and {funnel.anonymousVisits.toLocaleString()} anonymous visits (page loads with no
+                  email, mostly website and social links)
+                  {funnel.lateVisits > 0 && <>, and {funnel.lateVisits.toLocaleString()} visits after the webinar started</>}
+                  . {funnel.pageLoads.toLocaleString()} page loads in all.
+                </div>
+              )}
+              {hasAttendance && (notOneTap > 0 || oneTapNotListed > 0) && (
+                <div style={{ fontSize: 12, color: "#777", lineHeight: 1.5 }}>
+                  Registered {registeredTotal} vs one-tap {oneTapUnique}: {notOneTap} registered on Zoom&apos;s own page
+                  or joined without registering
+                  {oneTapNotListed > 0 && <>; {oneTapNotListed} one-tap registrant{oneTapNotListed === 1 ? " is" : "s are"} not on Zoom&apos;s list (host or removed)</>}
+                  .
+                </div>
+              )}
 
               <ChannelBlock channels={channels} />
 
@@ -353,28 +406,28 @@ function StatTile({ label, value, tone }: { label: string; value: number | strin
 }
 
 /**
- * Visits -> registrations -> conversion per channel, from the app's own logs.
+ * Visitors -> registrations -> conversion per channel, from the app's own logs.
  * Visits are bot-filtered (the beacon needs a real browser), so these rates are
  * honest in a way Omnisend's click counts are not.
  */
 function ChannelBlock({
   channels,
 }: {
-  channels: { name: string; visits: number; registrations: number; rate: number | null }[];
+  channels: ChannelFunnel[];
 }) {
   if (channels.length === 0) return null;
   const label = (k: string) => (k === "sms" ? "SMS" : k.charAt(0).toUpperCase() + k.slice(1));
   return (
     <div>
       <div style={{ fontSize: 11.5, color: "#777", fontWeight: 700, marginBottom: 6 }}>
-        By channel (one-tap) — visits → registrations
+        By channel (one-tap) — visitors → registrations (return visits left out; anonymous visits count as visitors)
       </div>
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
         <tbody>
           {channels.map((c) => (
             <tr key={c.name} style={{ borderTop: "1px solid #f0eee9" }}>
               <td style={{ padding: "5px 0", fontWeight: 700 }}>{label(c.name)}</td>
-              <td style={{ padding: "5px 0", textAlign: "right", color: "#777" }}>{c.visits.toLocaleString()} visits</td>
+              <td style={{ padding: "5px 0", textAlign: "right", color: "#777" }}>{c.visitors.toLocaleString()} visitors</td>
               <td style={{ padding: "5px 0 5px 12px", textAlign: "right" }}>
                 <b>{c.registrations.toLocaleString()}</b> <span style={{ color: "#777" }}>reg</span>
               </td>
@@ -425,8 +478,8 @@ function RevenueBlock({ m }: { m: WebinarMetrics }) {
     ["Total revenue (7 days)", usd(m.totalRevenueWithinWindow)],
     ["Revenue / attendee", usd(m.revenuePerAttendee)],
     ["Revenue / registrant", usd(m.revenuePerRegistrant)],
-    ["Attendee conversion", `${m.conversionRateAttendees}%`],
-    ["No-show conversion", `${m.conversionRateNoShows}%`],
+    ["Attendees who bought", `${m.attendeesWhoBoughtWithinWindow} of ${m.totalAttended} (${m.conversionRateAttendees}%)`],
+    ["No-shows who bought", `${m.noShowsWhoBoughtWithinWindow} of ${m.totalNoShows} (${m.conversionRateNoShows}%)`],
     ["New / Reactivated / Active", `${m.newCustomersCount} / ${m.reactivatedCount} / ${m.activeCount}`],
     ["New attendees", String(m.newAttendees)],
     ["VIP attendees", String(m.vipAttendees)],
