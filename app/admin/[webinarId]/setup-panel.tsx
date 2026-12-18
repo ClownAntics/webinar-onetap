@@ -131,7 +131,7 @@ export default function SetupPanel(props: SetupInitial) {
       <div style={cardStyle}>
         <div style={{ fontWeight: 800, fontSize: 15 }}>Setup</div>
         <div style={{ background: "#F0EEE9", borderRadius: 10, padding: 12, fontSize: 13, color: "#666" }}>
-          This webinar is COMPLETE — setup is locked. Post-webinar sends have fired.
+          This webinar is COMPLETE — setup is locked.
         </div>
       </div>
     );

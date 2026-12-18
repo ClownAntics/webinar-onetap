@@ -23,8 +23,8 @@ export const STATUS_META: Record<WebinarStatus, StatusMeta> = {
   AWAITING_ARTIST: { label: "AWAITING ARTIST", fg: "#666767", bg: "#E9E9EB", tone: "gray", hint: "Waiting on design confirmation." },
   NEEDS_AGENDA: { label: "NEEDS AGENDA", fg: "#8a6d00", bg: "#FFF3C4", tone: "amber", hint: "Designs confirmed — paste the agenda." },
   READY: { label: "READY", fg: "#3c7d2b", bg: "#E8F5E1", tone: "green", hint: "All set — automations armed." },
-  AWAITING_BLOG_POST: { label: "AWAITING BLOG POST", fg: "#8a6d00", bg: "#FFF3C4", tone: "amber", hint: "Webinar done — create the blog post, paste the replay URL." },
-  COMPLETE: { label: "COMPLETE", fg: "#ffffff", bg: "#2F5D22", tone: "dark", hint: "Post-webinar sends fired." },
+  AWAITING_BLOG_POST: { label: "AWAITING BLOG POST", fg: "#8a6d00", bg: "#FFF3C4", tone: "amber", hint: "Webinar done — no blog post found on the website yet. Once it's published, the app links it and marks this complete by itself." },
+  COMPLETE: { label: "COMPLETE", fg: "#ffffff", bg: "#2F5D22", tone: "dark", hint: "Webinar done and the blog post is up." },
 };
 
 export interface StatusSignals {

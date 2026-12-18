@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { syncBlogPosts, type BlogSyncResult } from "@/lib/blog-posts";
 import { listWebinars, fetchRegistrants, type ZoomWebinar } from "@/lib/zoom";
 import { appSupabase } from "@/lib/supabase";
 import { syncAttendance } from "@/lib/attendance";
@@ -232,5 +233,13 @@ export async function GET(req: Request) {
     summaryError = err instanceof Error ? err.message : String(err);
   }
 
-  return NextResponse.json({ ok: true, ...r, summaryError });
+  // ---- 6) Blog posts: link recaps found on the store, mark COMPLETE --------
+  let blogPosts: BlogSyncResult | { error: string };
+  try {
+    blogPosts = await syncBlogPosts();
+  } catch (err) {
+    blogPosts = { error: err instanceof Error ? err.message : String(err) };
+  }
+
+  return NextResponse.json({ ok: true, ...r, summaryError, blogPosts });
 }

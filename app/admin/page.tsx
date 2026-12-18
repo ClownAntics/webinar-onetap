@@ -5,6 +5,7 @@ import DashboardTabs, { type CardData } from "./dashboard-tabs";
 import { listWebinars, getTrackingSources, type TrackingSource } from "@/lib/zoom";
 import { appSupabase, fetchAllRows } from "@/lib/supabase";
 import { autoAdjust, isActionable } from "@/lib/status";
+import { syncBlogPosts } from "@/lib/blog-posts";
 import type { Brand } from "@/lib/brands";
 import type { WebinarStatus } from "@/lib/types";
 
@@ -33,6 +34,10 @@ async function loadDashboard(): Promise<{ cards: CardData[]; zoomError?: string;
   let dbError: string | undefined;
   try {
     const sb = appSupabase();
+    // Past webinars waiting on a blog post: look for the post on the store and
+    // link it, so "Needs attention" only lists ones that are really missing.
+    // Best-effort — the dashboard must load even if a blog source is down.
+    await syncBlogPosts().catch((err) => console.warn("blog post sync failed:", err instanceof Error ? err.message : err));
     const [cfgRows, attRows, ansRows] = await Promise.all([
       fetchAllRows<{ webinar_id: string; display_title: string | null; zoom_topic: string | null; banner_url: string | null; status: WebinarStatus | null; start_time: string | null; brand: Brand | null }>(
         (from, to) => sb.from("webinar_config").select("webinar_id, display_title, zoom_topic, banner_url, status, start_time, brand").order("webinar_id").range(from, to)

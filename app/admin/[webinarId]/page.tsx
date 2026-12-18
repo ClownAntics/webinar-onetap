@@ -255,6 +255,14 @@ export default async function WebinarDetail({
       <div style={{ maxWidth: 1040, margin: "0 auto", padding: 24 }}>
         <div style={{ background: "#FFF6D6", color: "#8a6d00", borderRadius: 8, padding: "8px 12px", fontSize: 13, marginBottom: 16 }}>
           → {STATUS_META[status].hint}
+          {d.config?.blog_url && (
+            <>
+              {" "}
+              <a href={d.config.blog_url} target="_blank" rel="noreferrer" style={{ color: "#0C84A4", fontWeight: 700 }}>
+                View blog post ↗
+              </a>
+            </>
+          )}
         </div>
 
         {d.dbError && (

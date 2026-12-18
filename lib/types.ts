@@ -27,6 +27,8 @@ export interface WebinarConfig {
   zoom_question_title: string | null;
   agenda: string | null;
   replay_url: string | null;
+  /** Recap blog post, found and linked automatically (lib/blog-posts.ts). */
+  blog_url?: string | null;
   discount_code: string | null;
   discount_expiry: string | null; // ISO date
   status: WebinarStatus;
