@@ -101,6 +101,7 @@ export default async function OpenWebinarsPage({
             {list.map((w) =>
               done.has(w.webinar_id) ? (
                 <div key={w.webinar_id} className={styles.secondaryBtn} style={cardStyle} aria-disabled>
+                  <Banner url={w.banner_url} />
                   <span className={styles.date}>{formatDate(w.start_time)}</span>
                   <span style={cardTitle}>{w.title}</span>
                   <span style={{ fontSize: 13, fontWeight: 800 }}>✓ You&apos;re signed up</span>
@@ -112,6 +113,7 @@ export default async function OpenWebinarsPage({
                   className={styles.secondaryBtn}
                   style={cardStyle}
                 >
+                  <Banner url={w.banner_url} />
                   <span className={styles.date}>{formatDate(w.start_time)}</span>
                   <span style={cardTitle}>{w.title}</span>
                   <span style={{ fontSize: 13, fontWeight: 800, color: "var(--fp-yellow)" }}>Sign up →</span>
@@ -126,10 +128,18 @@ export default async function OpenWebinarsPage({
   );
 }
 
+/** The webinar's uploaded banner; no banner yet → the card is text only. */
+function Banner({ url }: { url: string | null }) {
+  if (!url) return null;
+  // The title is right below, so the image is decorative (alt="").
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={url} alt="" className={styles.banner} style={{ display: "block", height: "auto", marginBottom: 8 }} />;
+}
+
 const cardStyle: React.CSSProperties = {
   height: "auto",
   minHeight: 0,
-  padding: "14px 16px",
+  padding: 14,
   display: "flex",
   flexDirection: "column",
   alignItems: "flex-start",
